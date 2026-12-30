@@ -1,0 +1,32 @@
+name: purge-jsdelivr
+# github.io 在国内常被墙；jsDelivr 走 Cloudflare/Fastly，国内多数能直连。每次订阅更新后清 jsDelivr 缓存并核对内容。
+on:
+  push:
+    paths: [free-nodes.conf]
+  workflow_dispatch:
+concurrency:
+  group: purge
+  cancel-in-progress: true
+jobs:
+  purge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: purge and verify
+        run: |
+          F="gh/${GITHUB_REPOSITORY}@main/free-nodes.conf"
+          want=$(curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/free-nodes.conf" | sha1sum | cut -c1-40)
+          echo "want $want"
+          for i in 1 2 3 4 5 6 7 8; do
+            curl -fsS -o /dev/null -w "purge %{http_code}\n" "https://purge.jsdelivr.net/$F" || true
+            sleep 15
+            ok=1
+            for h in cdn fastly gcore; do
+              got=$(curl -fsSL "https://$h.jsdelivr.net/$F?t=$(date +%s)" | sha1sum | cut -c1-40)
+              got2=$(curl -fsSL "https://$h.jsdelivr.net/$F" | sha1sum | cut -c1-40)
+              echo "try $i $h $got2"
+              [ "$got2" = "$want" ] || ok=0
+            done
+            [ $ok = 1 ] && { echo "all mirrors match"; exit 0; }
+          done
+          exit 1
