@@ -1,32 +1,39 @@
 name: purge-jsdelivr
-# github.io 在国内常被墙；jsDelivr 走 Cloudflare/Fastly，国内多数能直连。每次订阅更新后清 jsDelivr 缓存并核对内容。
+# github.io 在国内常被墙；jsDelivr 走 Cloudflare/Fastly，国内多数能直连。订阅更新后清 jsDelivr 缓存。
+# jsDelivr 同一文件约 30 分钟只能清一次（throttled），所以被限流就等到可清时再清；排队中的运行只保留最新一个。
 on:
   push:
     paths: [free-nodes.conf]
   workflow_dispatch:
 concurrency:
   group: purge
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   purge:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 50
     steps:
       - name: purge and verify
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           F="gh/${GITHUB_REPOSITORY}@main/free-nodes.conf"
-          want=$(curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/free-nodes.conf" | sha1sum | cut -c1-40)
-          echo "want $want"
-          for i in 1 2 3 4 5 6 7 8; do
-            curl -sS "https://purge.jsdelivr.net/$F" | head -c 600; echo
-            sleep 15
-            ok=1
-            for h in cdn fastly gcore; do
-              got=$(curl -fsSL "https://$h.jsdelivr.net/$F?t=$(date +%s)" | sha1sum | cut -c1-40)
-              got2=$(curl -fsSL "https://$h.jsdelivr.net/$F" | sha1sum | cut -c1-40)
-              echo "try $i $h $got2"
-              [ "$got2" = "$want" ] || ok=0
+          for attempt in 1 2 3; do
+            head=$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)
+            want=$(curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${head}/free-nodes.conf" | sha1sum | cut -c1-40)
+            resp=$(curl -sS "https://purge.jsdelivr.net/$F")
+            echo "main $head want $want purge: $(echo "$resp" | tr -d ' \n' | head -c 300)"
+            wait=$(echo "$resp" | jq -r '[.paths[]? | select(.throttled) | .throttlingReset] | max // 0')
+            if [ "$wait" -gt 0 ]; then
+              echo "throttled, sleep $((wait + 10))s"; sleep $((wait + 10)); continue
+            fi
+            for i in 1 2 3 4 5 6; do
+              sleep 15; ok=1
+              for h in cdn fastly gcore; do
+                got=$(curl -fsSL "https://$h.jsdelivr.net/$F" | sha1sum | cut -c1-40)
+                echo "check $i $h $got"; [ "$got" = "$want" ] || ok=0
+              done
+              [ $ok = 1 ] && { echo "all mirrors match"; exit 0; }
             done
-            [ $ok = 1 ] && { echo "all mirrors match"; exit 0; }
           done
           exit 1
