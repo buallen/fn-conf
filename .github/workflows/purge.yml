@@ -28,11 +28,13 @@ jobs:
               echo "throttled, sleep $((wait + 10))s"; sleep $((wait + 10)); continue
             fi
             for i in 1 2 3 4 5 6; do
-              sleep 15; ok=1
-              for h in cdn fastly gcore; do
-                got=$(curl -fsSL "https://$h.jsdelivr.net/$F" | sha1sum | cut -c1-40)
-                echo "check $i $h $got"; [ "$got" = "$want" ] || ok=0
-              done
+              sleep 30; ok=1
+              # 只核对 cdn.jsdelivr.net（实测 fastly./gcore. 子域另有缓存层，清了也不跟着更新，不给手机用）
+              now=$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)
+              cur=$(curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${now}/free-nodes.conf" | sha1sum | cut -c1-40)
+              got=$(curl -fsSL "https://cdn.jsdelivr.net/$F" | sha1sum | cut -c1-40)
+              echo "check $i cdn $got (want $want / main now $cur)"
+              [ "$got" = "$want" ] || [ "$got" = "$cur" ] || ok=0
               [ $ok = 1 ] && { echo "all mirrors match"; exit 0; }
             done
           done
